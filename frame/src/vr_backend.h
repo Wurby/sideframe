@@ -164,6 +164,9 @@ static void tex_submit(struct tex *t) {   /* hand a finished texture to SteamVR 
 enum vr_view_t { VIEW_MENU, VIEW_STREAM };
 static enum vr_view_t vr_view = VIEW_MENU;
 static uint8_t *ui_buf;                       /* CPU canvas for the menu and the toolbar */
+/* click stabilization: while a Mac button is held, laser motion near the press point is held back (see vr_mouse_move) */
+static bool ptr_locked;                              /* SteamVR sent VREvent_LockMousePosition (a binding's Lock Mouse Position) */
+static int hold_buttons; static bool hold_dragging; static float hold_x, hold_y, ptr_x, ptr_y;
 static int vid_w, vid_h, tb_h;                /* stream texture = video area (vid_w x vid_h) + a toolbar strip (tb_h rows) below it */
 static int tb_hover = -1, tb_down = -1;       /* toolbar button under the pointer / pressed: 0 = Menu, 1 = Close */
 static int vr_toolbar_action;                 /* set by a toolbar click: 1 = Menu (disconnect), 2 = Close the app */
@@ -220,6 +223,7 @@ static void vr_enter_menu(void) {
 }
 static void vr_enter_stream(void) {
     vr_view = VIEW_STREAM; tb_hover = tb_down = -1; vr_toolbar_action = 0; M.live = true; M.dirty = true; vr_ptr_t = now();
+    ptr_locked = false; hold_buttons = 0; hold_dragging = false;
     ovl->SetOverlayFlag(ov_main, VROverlayFlags_HideLaserIntersection, true);    /* the Mac draws its own cursor in the video: hide SteamVR's dot */
     HmdVector2_t sc = { (float)outt.w, (float)outt.h }; ovl->SetOverlayMouseScale(ov_main, &sc);
     toolbar_render();
@@ -257,6 +261,13 @@ static void vr_mouse_move(float x, float y) {
     if (x >= vid_w) return;                                  /* in the strip beside the picture: nothing for the Mac */
     double nx = x / vid_w, ny = 1.0 - y / vid_h;            /* overlay origin is bottom-left; the Mac's is top-left */
     if (nx < 0) nx = 0; if (nx > 1) nx = 1; if (ny < 0) ny = 0; if (ny > 1) ny = 1;
+    ptr_x = x; ptr_y = y;
+    if (ptr_locked) return;                                  /* SteamVR asked us to hold the pointer still */
+    if (hold_buttons > 0 && !hold_dragging) {                /* a button is held: small wobbles keep the click where it was pressed */
+        float r = ST.click_slop / 100.0f * vid_w, dx = x - hold_x, dy = y - hold_y;
+        if (dx * dx + dy * dy <= r * r) return;
+        hold_dragging = true;                                /* moved past the radius: it's a drag from here on */
+    }
     udp_msg(5, (uint32_t)(nx * 1e6), (uint32_t)(ny * 1e6), NULL, 0);   /* MOVE: position as millionths of the Mac display */
 }
 static void vr_mouse_button(bool down, uint32_t button) {
@@ -276,7 +287,11 @@ static void vr_mouse_button(bool down, uint32_t button) {
         return;
     }
     int mb = button == 1 ? 0 : button == 2 ? 1 : 2;           /* OpenVR left/right/middle (1/2/4-ish) -> Mac 0/1/2 */
-    if (mb < 3) { udp_msg(6, mb, down ? 1 : 0, NULL, 0); vr_ptr_t = now(); }
+    if (mb < 3) {
+        if (down) { if (hold_buttons++ == 0) { hold_x = ptr_x; hold_y = ptr_y; hold_dragging = false; } }
+        else if (hold_buttons > 0 && --hold_buttons == 0) hold_dragging = false;
+        udp_msg(6, mb, down ? 1 : 0, NULL, 0); vr_ptr_t = now();
+    }
 }
 
 /* ------------------------------------------------------------------ Vulkan device */
@@ -622,6 +637,8 @@ static void vr_poll(void) {
             case EVREventType_VREvent_MouseMove: vr_mouse_move(ev.data.mouse.x, ev.data.mouse.y); break;
             case EVREventType_VREvent_MouseButtonDown: vr_mouse_button(true, ev.data.mouse.button); break;
             case EVREventType_VREvent_MouseButtonUp: vr_mouse_button(false, ev.data.mouse.button); break;
+            case EVREventType_VREvent_LockMousePosition: ptr_locked = true; break;
+            case EVREventType_VREvent_UnlockMousePosition: ptr_locked = false; break;
             case EVREventType_VREvent_KeyboardCharInput:        /* the SteamVR keyboard (control-bar button) types into the Mac */
                 if (vr_view == VIEW_STREAM) {
                     const char *c = ev.data.keyboard.cNewInput; int n = (int)strnlen(c, 8);
@@ -725,6 +742,7 @@ static void vr_init(void) {
     ovl->SetOverlayWidthInMeters(ov_main, 2.4f);
     ovl->SetOverlayInputMethod(ov_main, VROverlayInputMethod_Mouse);
     ovl->SetOverlayFlag(ov_main, VROverlayFlags_SendVRDiscreteScrollEvents, true);
+    ovl->SetOverlayFlag(ov_main, VROverlayFlags_EnableClickStabilization, true);   /* SteamVR's own help so clicks land on the intended target */
     /* the dashboard's own control bar under the tab: a Close button that sends us VREvent_OverlayClosed (handled in vr_poll: we quit) */
     ovl->SetOverlayFlag(ov_main, VROverlayFlags_EnableControlBar, true);   /* EnableControlBar */
     ovl->SetOverlayFlag(ov_main, VROverlayFlags_EnableControlBarClose, true);
