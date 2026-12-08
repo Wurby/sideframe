@@ -13,7 +13,9 @@
 
 /* Bitrate preset: how much video data the Mac sends and how large a picture the Frame hands to SteamVR. */
 enum preset { P_QUALITY = 0, P_BALANCED = 1, P_PERFORMANCE = 2 };
-static struct settings { int fps; int preset; bool autostart; } ST = { 30, P_BALANCED, false };   /* fps: the rate to aim for, 30 or 60 */
+static struct settings { int fps; int preset; bool autostart; float click_slop; } ST = { 30, P_BALANCED, false, 1.0f };   /* fps: the rate to aim for, 30 or 60 */
+/* click_slop: while a controller button is held, laser movement within this radius (percent of the picture's width) is ignored, so a shaky
+ * click stays a click. Moving further starts a normal drag. 0 turns it off. settings.conf: click_slop=1.0 (0 to 5). */
 
 static void settings_path(char *out, size_t n) { const char *h = getenv("HOME"); snprintf(out, n, "%s/.config/sideframe/settings.conf", h ? h : "."); }
 static void unit_paths(char *unit, char *link, size_t n) {
@@ -29,6 +31,7 @@ static void settings_load(void) {
             if (!strncmp(l, "fps=60", 6)) ST.fps = 60; else if (!strncmp(l, "fps=30", 6)) ST.fps = 30;
             else if (!strncmp(l, "bitrate=quality", 15)) ST.preset = P_QUALITY; else if (!strncmp(l, "bitrate=balanced", 16)) ST.preset = P_BALANCED;
             else if (!strncmp(l, "bitrate=performance", 19)) ST.preset = P_PERFORMANCE;
+            else if (!strncmp(l, "click_slop=", 11)) { float v = strtof(l + 11, NULL); ST.click_slop = v < 0 ? 0 : v > 5 ? 5 : v; }
         }
         fclose(f);
     }
@@ -37,7 +40,7 @@ static void settings_load(void) {
 static void settings_save(void) {
     char p[PATH_MAX], d[PATH_MAX]; settings_path(p, sizeof p); snprintf(d, sizeof d, "%s", p); *strrchr(d, '/') = 0;
     char dd[PATH_MAX]; snprintf(dd, sizeof dd, "%s", d); *strrchr(dd, '/') = 0; mkdir(dd, 0755); mkdir(d, 0700);
-    FILE *f = fopen(p, "w"); if (!f) return; fprintf(f, "fps=%d\nbitrate=%s\n", ST.fps, ST.preset == P_QUALITY ? "quality" : ST.preset == P_PERFORMANCE ? "performance" : "balanced"); fclose(f);
+    FILE *f = fopen(p, "w"); if (!f) return; fprintf(f, "fps=%d\nbitrate=%s\nclick_slop=%.1f\n", ST.fps, ST.preset == P_QUALITY ? "quality" : ST.preset == P_PERFORMANCE ? "performance" : "balanced", ST.click_slop); fclose(f);
 }
 
 /* Opt-in: start the tab together with SteamVR (a user systemd unit like other dashboard apps use). Nothing is installed unless the user turns this on. */
